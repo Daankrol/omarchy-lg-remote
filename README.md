@@ -11,7 +11,7 @@ A bar widget that remote-controls an LG webOS TV (built for an OLED C4) over the
 
 ```
 bin/tvctl find            # list TVs on the network
-bin/tvctl pair [IP]       # accept the prompt on the TV; saves ~/.config/lg-remote/config.json
+bin/tvctl pair [IP]       # or press "Find & pair TV" in the panel; saves ~/.config/lg-remote/config.json
 ```
 
 Hotkey: bind `omarchy-shell shell toggle daankrol.lgremote`.

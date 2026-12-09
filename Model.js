@@ -86,3 +86,14 @@ function commandForKey(key, text) {
   var t = typeof text === "string" ? text.toLowerCase() : ""
   return TEXT[t] || ""
 }
+
+// One `tvctl pair --progress` JSON line into { step, ip }, or null.
+var PAIR_STEPS = ["searching", "connecting", "prompt", "paired", "error"]
+function parsePairStep(text) {
+  if (typeof text !== "string" || text.length > 4096) return null
+  var raw
+  try { raw = JSON.parse(text.trim()) } catch (e) { return null }
+  if (!raw || PAIR_STEPS.indexOf(raw.step) < 0) return null
+  var ip = /^[0-9.]{7,15}$/.test(raw.ip || "") ? raw.ip : ""
+  return { step: raw.step, ip: ip, reason: raw.reason === "notfound" ? "notfound" : (raw.step === "error" ? "failed" : "") }
+}

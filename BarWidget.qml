@@ -34,6 +34,10 @@ Panel {
 
   property var tv: Model.empty()
   property bool lingering: false
+  // Pairing from the panel: "" when idle, else searching / connecting /
+  // prompt / paired / error (from `tvctl pair --progress`).
+  property string pairStep: ""
+  property string pairReason: ""
 
   readonly property bool isOn: tv.state === "on"
   readonly property bool isOff: tv.state === "off" || tv.state === "standby"
@@ -56,6 +60,24 @@ Panel {
     next.volume = Math.round(v)
     root.tv = next
     send("volume " + Math.round(v))
+  }
+
+  function pair() {
+    if (pairProc.running) return
+    root.pairStep = "searching"
+    root.pairReason = ""
+    pairProc.running = true
+  }
+
+  function pairText() {
+    switch (root.pairStep) {
+    case "searching": return strings.t("pair.searching")
+    case "connecting": return strings.t("pair.connecting")
+    case "prompt": return strings.t("pair.prompt")
+    case "paired": return strings.t("pair.paired")
+    case "error": return root.pairReason === "notfound" ? strings.t("pair.notfound") : strings.t("pair.failed")
+    default: return ""
+    }
   }
 
   function stateText() {
@@ -87,6 +109,29 @@ Panel {
       else root.tv = Object.assign(Model.empty(), { state: root.isOn ? "on" : root.tv.state })
     }
   }
+  Process {
+    id: pairProc
+    command: [root.ctl, "pair", "--progress"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        var step = Model.parsePairStep(line)
+        if (!step) return
+        root.pairStep = step.step
+        root.pairReason = step.reason
+      }
+    }
+    onExited: function(exitCode) {
+      if (exitCode !== 0 && root.pairStep !== "error") root.pairStep = "error"
+      if (root.pairStep === "paired") {
+        // Reconnect with the new settings.
+        serveProc.running = false
+        restartServe.start()
+        pairDone.restart()
+      }
+    }
+  }
+  Timer { id: pairDone; interval: 4000; onTriggered: root.pairStep = "" }
+
   Timer { id: restartServe; interval: 2000; onTriggered: if (root.opened) serveProc.running = true }
   Timer { id: lingerTimer; interval: 60000; onTriggered: root.lingering = false }
 
@@ -203,6 +248,35 @@ Panel {
           color: panel.dim
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
+        }
+
+        // Pairing: first run, or the TV moved to another address.
+        Row {
+          visible: root.tv.state === "unpaired" || root.isOff || root.pairStep !== ""
+          width: parent.width
+          spacing: Style.space(10)
+
+          Button {
+            id: pairButton
+            anchors.verticalCenter: parent.verticalCenter
+            bordered: true
+            foreground: panel.fg
+            iconText: "\u{F0349}"
+            text: root.tv.state === "unpaired" ? strings.t("action.pair") : strings.t("action.repair")
+            enabled: !pairProc.running
+            opacity: enabled ? 1 : 0.6
+            onClicked: root.pair()
+          }
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - pairButton.width - Style.space(10)
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: root.pairText()
+            color: root.pairStep === "prompt" || root.pairStep === "paired" ? Commons.Color.accent : panel.dim
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
         }
 
         // ---- Everything below needs the TV on

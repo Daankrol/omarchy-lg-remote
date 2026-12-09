@@ -21,5 +21,13 @@
   "hint.keys": "Arrows · Enter OK · Backspace back · H home · +/− volume · M mute · P/K play/pause",
   "hint.off": "Turning on uses Wake-on-LAN: on the TV, switch on Settings › General › Devices › Turn on via Wi-Fi.",
   "hint.screenoff": "Press Turn on, or any remote button on the TV, to bring the picture back.",
-  "hint.unpaired": "Run `tvctl pair` from the plugin's bin folder in a terminal and accept the prompt on the TV."
+  "hint.unpaired": "Switch the TV on, then press Find & pair TV and accept the prompt on the TV.",
+  "action.pair": "Find & pair TV",
+  "action.repair": "Find TV again",
+  "pair.searching": "Looking for your TV on the network…",
+  "pair.connecting": "Connecting…",
+  "pair.prompt": "Accept the request on the TV screen.",
+  "pair.paired": "Paired.",
+  "pair.notfound": "No TV found. Is it on, and on the same network?",
+  "pair.failed": "Pairing failed. Try again, and accept the prompt on the TV."
 }

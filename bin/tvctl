@@ -5,7 +5,8 @@ Python standard library only. Config (TV address, MAC, pairing key) lives in
 ~/.config/lg-remote/config.json, mode 600.
 
   tvctl find                 look for TVs on the local network
-  tvctl pair [IP]            pair (accept the prompt on the TV) and save config
+  tvctl pair [IP] [--progress]  pair (accept the prompt on the TV) and save config;
+                             --progress prints JSON steps for the widget
   tvctl status               one JSON line: power, app, volume
   tvctl on | off             wake (Wake-on-LAN) / switch off
   tvctl key NAME...          remote buttons: UP DOWN LEFT RIGHT ENTER BACK HOME
@@ -662,24 +663,46 @@ def main(argv):
         return 0
 
     if cmd == "pair":
-        ip = argv[1] if len(argv) > 1 else cfg.get("ip")
+        args = [a for a in argv[1:] if not a.startswith("--")]
+        progress = "--progress" in argv
+
+        def step(name, text, **extra):
+            if progress:
+                print(json.dumps(dict(step=name, **extra)), flush=True)
+            else:
+                print(text, file=sys.stderr if name == "error" else sys.stdout, flush=True)
+
+        def reachable(ip):
+            try:
+                socket.create_connection((ip, PORT), 1.0).close()
+                return True
+            except OSError:
+                return False
+
+        ip = args[0] if args else ""
+        if not ip and cfg.get("ip") and reachable(cfg["ip"]):
+            ip = cfg["ip"]
         if not ip:
+            step("searching", "Looking for a TV…")
             tvs = discover()
             if not tvs:
-                print("No TV found. Is it on and on the same network?", file=sys.stderr)
+                step("error", "No TV found. Is it on and on the same network?", reason="notfound")
                 return 1
             ip = tvs[0]
         if ip != cfg.get("ip"):
             cfg = {"ip": ip}
-        cfg["ip"] = ip
-        print(f"Connecting to {ip}…")
-        tv = TV(cfg).connect(prompt=lambda: print("Accept the connection request on the TV (60 s)…"))
-        info = tv.request("com.webos.service.update/getCurrentSWInformation")
-        tv.close()
+        step("connecting", f"Connecting to {ip}…", ip=ip)
+        try:
+            tv = TV(cfg).connect(prompt=lambda: step("prompt", "Accept the connection request on the TV (60 s)…"))
+            info = tv.request("com.webos.service.update/getCurrentSWInformation")
+            tv.close()
+        except (OSError, TVError, ValueError) as e:
+            step("error", f"Pairing failed: {e}", reason=str(e)[:200])
+            return 1
         cfg["mac"] = mac_for(ip) or cfg.get("mac", "")
         cfg["model"] = str(info.get("model_name", ""))[:40]
         save_config(cfg)
-        print(f"Paired with {cfg['model'] or 'TV'} at {ip}" + (f" (MAC {cfg['mac']})" if cfg["mac"] else ""))
+        step("paired", f"Paired with {cfg['model'] or 'TV'} at {ip}" + (f" (MAC {cfg['mac']})" if cfg["mac"] else ""), ip=ip)
         return 0
 
     if cmd == "on":

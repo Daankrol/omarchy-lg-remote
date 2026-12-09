@@ -21,5 +21,13 @@
   "hint.keys": "Pijltjes · Enter OK · Backspace terug · H home · +/− volume · M dempen · P/K afspelen/pauze",
   "hint.off": "Aanzetten gaat via Wake-on-LAN: zet op de tv Instellingen › Algemeen › Apparaten › Inschakelen via wifi aan.",
   "hint.screenoff": "Druk op Aanzetten, of een knop op de tv-afstandsbediening, om het beeld terug te krijgen.",
-  "hint.unpaired": "Voer `tvctl pair` uit de bin-map van de plugin uit in een terminal en accepteer de melding op de tv."
+  "hint.unpaired": "Zet de tv aan, druk op Tv zoeken en koppelen en accepteer de melding op de tv.",
+  "action.pair": "Tv zoeken en koppelen",
+  "action.repair": "Tv opnieuw zoeken",
+  "pair.searching": "Tv zoeken op het netwerk…",
+  "pair.connecting": "Verbinden…",
+  "pair.prompt": "Accepteer het verzoek op het tv-scherm.",
+  "pair.paired": "Gekoppeld.",
+  "pair.notfound": "Geen tv gevonden. Staat hij aan en op hetzelfde netwerk?",
+  "pair.failed": "Koppelen mislukt. Probeer opnieuw en accepteer de melding op de tv."
 }
