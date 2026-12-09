@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "daankrol.lgremote",
   "name": "LG TV Remote",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "daankrol",
   "license": "MIT",
   "description": "Remote control for an LG webOS TV: power, D-pad, playback, volume, apps and inputs, driven by mouse or keyboard.",
