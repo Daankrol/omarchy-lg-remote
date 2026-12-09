@@ -1,0 +1,26 @@
+# LG TV Remote for the Omarchy bar
+
+A bar widget that remote-controls an LG webOS TV (built for an OLED C4) over the TV's local network API. No cloud, no extra packages: `bin/tvctl` is plain Python.
+
+- **Panel:** power, D-pad with OK / back / home / settings / info, playback, a volume slider with mute, your launcher apps (in the TV's home order) and HDMI inputs, plus a box that types into the TV's on-screen keyboard.
+- **Keyboard** while the panel is open: arrows, Enter = OK, Backspace = back, H home, S settings, I info, + / − volume, M mute, P play, K pause, , / . rewind / forward, 0–9 digits, T to type, O to turn on, Esc to close.
+- **Turning on** uses Wake-on-LAN, so enable *Settings › General › Devices › Turn on via Wi-Fi* (or "Mobile TV On") on the TV.
+- Connects only while the panel is open (and for a minute after). Nothing runs or polls otherwise.
+
+## Setup
+
+```
+bin/tvctl find            # list TVs on the network
+bin/tvctl pair [IP]       # accept the prompt on the TV; saves ~/.config/lg-remote/config.json
+```
+
+Hotkey: bind `omarchy-shell shell toggle daankrol.lgremote`.
+
+## CLI
+
+```
+tvctl status | on | off | key UP ENTER ... | volume up|down|N | mute [on|off]
+tvctl apps | inputs | launch APP_ID | input HDMI_1 | type TEXT | toast TEXT | screen on|off
+tvctl serve   # commands on stdin, state as JSON lines (used by the widget)
+node tests/model.test.js
+```

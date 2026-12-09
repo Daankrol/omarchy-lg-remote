@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""tvctl: control an LG webOS TV over its local SSAP websocket (port 3001).
+
+Python standard library only. Config (TV address, MAC, pairing key) lives in
+~/.config/lg-remote/config.json, mode 600.
+
+  tvctl find                 look for TVs on the local network
+  tvctl pair [IP]            pair (accept the prompt on the TV) and save config
+  tvctl status               one JSON line: power, app, volume
+  tvctl on | off             wake (Wake-on-LAN) / switch off
+  tvctl key NAME...          remote buttons: UP DOWN LEFT RIGHT ENTER BACK HOME
+                             MENU INFO EXIT PLAY PAUSE STOP REWIND FASTFORWARD ...
+  tvctl volume up|down|N     volume step or set
+  tvctl mute [on|off]        toggle or set mute
+  tvctl apps                 JSON list of launchable apps
+  tvctl inputs               JSON list of HDMI inputs
+  tvctl launch APP_ID        open an app
+  tvctl input INPUT_ID       switch input (e.g. HDMI_1)
+  tvctl type TEXT            type into the TV's on-screen keyboard
+  tvctl toast TEXT           show a message on the TV
+  tvctl screen on|off        picture off while sound keeps playing
+  tvctl serve                stay connected: commands on stdin (one per line,
+                             same words as above), state as JSON lines on stdout
+"""
+
+import base64
+import json
+import os
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "lg-remote")
+CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
+PORT = 3001
+MAX_FRAME = 4 * 1024 * 1024
+
+BUTTONS = {
+    "UP", "DOWN", "LEFT", "RIGHT", "ENTER", "BACK", "HOME", "MENU", "INFO", "EXIT", "DASH",
+    "PLAY", "PAUSE", "STOP", "REWIND", "FASTFORWARD", "RECORD", "GUIDE", "LIST", "QMENU",
+    "CHANNELUP", "CHANNELDOWN", "VOLUMEUP", "VOLUMEDOWN", "MUTE", "RED", "GREEN", "YELLOW", "BLUE",
+    "ASTERISK", "CC", "SAP", "3D_MODE", "SCREEN_REMOTE", "MYAPPS", "AD", "TELETEXT",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+}
+
+SIGNATURE = (
+    "eyJhbGdvcml0aG0iOiJSU0EtU0hBMjU2Iiwia2V5SWQiOiJ0ZXN0LXNpZ25pbmctY2VydCIsInNpZ25hdHVyZVZlcnNpb24iOjF9"
+    ".hrVRgjCwXVvE2OOSpDZ58hR+59aFNwYDyjQgKk3auukd7pcegmE2CzPCa0bJ0ZsRAcKkCTJrWo5iDzNhMBWRyaMOv5zWSrthlf7G1"
+    "28qvIlpMT0YNY+n/FaOHE73uLrS/g7swl3/qH/BGFG2Hu4RlL48eb3lLKqTt2xKHdCs6Cd4RMfJPYnzgvI4BNrFUKsjkcu+WD4OO2A"
+    "27Pq1n50cMchmcaXadJhGrOqH5YmHdOCj5NSHzJYrsW0HPlpuAx/ECMeIZYDh6RMqaFM2DXzdKX9NmmyqzJ3o/0lkk/N97gfVRLW5"
+    "hA29yeAwaCViZNCP8iC9aO0q9fQojoa7NQnAtw=="
+)
+
+MANIFEST = {
+    "manifestVersion": 1,
+    "appVersion": "1.1",
+    "signed": {
+        "created": "20140509",
+        "appId": "com.lge.test",
+        "vendorId": "com.lge",
+        "localizedAppNames": {"": "LG Remote App", "ko-KR": "리모컨 앱", "zxx-XX": "ЛГ Rэмotэ AПП"},
+        "localizedVendorNames": {"": "LG Electronics"},
+        "permissions": [
+            "TEST_SECURE", "CONTROL_INPUT_TEXT", "CONTROL_MOUSE_AND_KEYBOARD", "READ_INSTALLED_APPS",
+            "READ_LGE_SDX", "READ_NOTIFICATIONS", "SEARCH", "WRITE_SETTINGS", "WRITE_NOTIFICATION_ALERT",
+            "CONTROL_POWER", "READ_CURRENT_CHANNEL", "READ_RUNNING_APPS", "READ_UPDATE_INFO",
+            "UPDATE_FROM_REMOTE_APP", "READ_LGE_TV_INPUT_EVENTS", "READ_TV_CURRENT_TIME",
+        ],
+        "serial": "2f930e2d2cfe083771f68e4fe7bb07",
+    },
+    "permissions": [
+        "LAUNCH", "LAUNCH_WEBAPP", "APP_TO_APP", "CLOSE", "TEST_OPEN", "TEST_PROTECTED", "CONTROL_AUDIO",
+        "CONTROL_DISPLAY", "CONTROL_INPUT_JOYSTICK", "CONTROL_INPUT_MEDIA_RECORDING",
+        "CONTROL_INPUT_MEDIA_PLAYBACK", "CONTROL_INPUT_TV", "CONTROL_POWER", "READ_APP_STATUS",
+        "READ_CURRENT_CHANNEL", "READ_INPUT_DEVICE_LIST", "READ_NETWORK_STATE", "READ_RUNNING_APPS",
+        "READ_TV_CHANNEL_LIST", "WRITE_NOTIFICATION_TOAST", "READ_POWER_STATE", "READ_COUNTRY_INFO",
+        "READ_SETTINGS", "CONTROL_TV_SCREEN", "CONTROL_TV_STANBY", "CONTROL_FAVORITE_GROUP",
+        "CONTROL_USER_INFO", "CHECK_BLUETOOTH_DEVICE", "CONTROL_BLUETOOTH", "CONTROL_TIMER_INFO",
+        "STB_INTERNAL_CONNECTION", "CONTROL_RECORDING", "READ_RECORDING_STATE", "WRITE_RECORDING_LIST",
+        "READ_RECORDING_LIST", "READ_RECORDING_SCHEDULE", "WRITE_RECORDING_SCHEDULE",
+        "READ_STORAGE_DEVICE_LIST", "READ_TV_PROGRAM_INFO", "CONTROL_BOX_CHANNEL", "READ_TV_ACR_AUTH_TOKEN",
+        "READ_TV_CONTENT_STATE", "READ_TV_CURRENT_TIME", "ADD_LAUNCHER_CHANNEL", "SET_CHANNEL_SKIP",
+        "RELEASE_CHANNEL_SKIP", "CONTROL_CHANNEL_BLOCK", "DELETE_SELECT_CHANNEL", "CONTROL_CHANNEL_GROUP",
+        "SCAN_TV_CHANNELS", "CONTROL_TV_POWER", "CONTROL_WOL",
+    ],
+    "signatures": [{"signatureVersion": 1, "signature": SIGNATURE}],
+}
+
+
+class TVError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- config
+
+def load_config():
+    try:
+        with open(CONFIG_FILE) as f:
+            cfg = json.load(f)
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(cfg):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    tmp = CONFIG_FILE + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, CONFIG_FILE)
+
+
+def mac_for(ip):
+    try:
+        out = subprocess.run(["ip", "neigh", "show", ip], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    parts = out.split()
+    if "lladdr" in parts:
+        return parts[parts.index("lladdr") + 1].lower()
+    return ""
+
+
+# ---------------------------------------------------------------- websocket
+
+class WebSocket:
+    """Minimal RFC 6455 client: text frames, ping/pong, close."""
+
+    def __init__(self, host, path="/", port=PORT, timeout=4.0):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE  # the TV's certificate is self-signed
+        raw = socket.create_connection((host, port), timeout=timeout)
+        self.sock = ctx.wrap_socket(raw, server_hostname=host)
+        self.lock = threading.Lock()
+        self.buf = b""
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = (
+            f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        self.sock.sendall(req.encode())
+        while b"\r\n\r\n" not in self.buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise TVError("connection closed during handshake")
+            self.buf += chunk
+            if len(self.buf) > 65536:
+                raise TVError("handshake too long")
+        head, self.buf = self.buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise TVError("websocket upgrade refused")
+
+    def settimeout(self, t):
+        self.sock.settimeout(t)
+
+    def send(self, text):
+        data = text.encode()
+        header = bytearray([0x81])
+        n = len(data)
+        if n < 126:
+            header.append(0x80 | n)
+        elif n < 65536:
+            header.append(0x80 | 126)
+            header += struct.pack(">H", n)
+        else:
+            header.append(0x80 | 127)
+            header += struct.pack(">Q", n)
+        mask = os.urandom(4)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        with self.lock:
+            self.sock.sendall(bytes(header) + mask + masked)
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise TVError("connection closed")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def recv(self):
+        message = b""
+        while True:
+            b1, b2 = self._read(2)
+            fin, op = b1 & 0x80, b1 & 0x0F
+            n = b2 & 0x7F
+            if n == 126:
+                n = struct.unpack(">H", self._read(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", self._read(8))[0]
+            if n > MAX_FRAME or len(message) + n > MAX_FRAME:
+                raise TVError("frame too large")
+            mask = self._read(4) if b2 & 0x80 else None
+            payload = self._read(n)
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if op == 0x8:
+                raise TVError("connection closed by TV")
+            if op == 0x9:
+                with self.lock:
+                    self.sock.sendall(bytes([0x8A, 0x80 | len(payload)]) + b"\0\0\0\0" + payload)
+                continue
+            if op == 0xA:
+                continue
+            message += payload
+            if fin:
+                return message.decode(errors="replace")
+
+    def close(self):
+        try:
+            with self.lock:
+                self.sock.sendall(b"\x88\x80\0\0\0\0")
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- TV client
+
+class TV:
+    def __init__(self, cfg, timeout=4.0):
+        self.cfg = cfg
+        self.ip = cfg.get("ip")
+        if not self.ip:
+            raise TVError("not set up: run `tvctl pair`")
+        self.timeout = timeout
+        self.ws = None
+        self.pointer = None
+        self.seq = 0
+
+    def next_id(self, prefix="r"):
+        self.seq += 1
+        return f"{prefix}{self.seq}"
+
+    def connect(self, prompt=None):
+        self.ws = WebSocket(self.ip, timeout=self.timeout)
+        payload = {"forcePairing": False, "pairingType": "PROMPT", "manifest": MANIFEST}
+        if self.cfg.get("key"):
+            payload["client-key"] = self.cfg["key"]
+        self.ws.send(json.dumps({"type": "register", "id": "register_0", "payload": payload}))
+        self.ws.settimeout(60 if prompt or not self.cfg.get("key") else self.timeout)
+        while True:
+            msg = json.loads(self.ws.recv())
+            if msg.get("type") == "registered":
+                key = (msg.get("payload") or {}).get("client-key")
+                if key and key != self.cfg.get("key"):
+                    self.cfg["key"] = key
+                    save_config(self.cfg)
+                break
+            if msg.get("type") == "error":
+                raise TVError(msg.get("error") or "pairing refused")
+            if (msg.get("payload") or {}).get("pairingType") == "PROMPT" and prompt:
+                prompt()
+        self.ws.settimeout(self.timeout)
+        return self
+
+    def request(self, uri, payload=None):
+        rid = self.next_id()
+        self.ws.send(json.dumps({"type": "request", "id": rid, "uri": "ssap://" + uri, "payload": payload or {}}))
+        while True:
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") == rid:
+                if msg.get("type") == "error":
+                    raise TVError(msg.get("error") or "request failed")
+                return msg.get("payload") or {}
+
+    def button(self, name):
+        if self.pointer is None:
+            path = self.request("com.webos.service.networkinput/getPointerInputSocket").get("socketPath", "")
+            if "://" not in path:
+                raise TVError("no pointer socket")
+            rest = path.split("://", 1)[1]
+            self.pointer = WebSocket(self.ip, path="/" + rest.split("/", 1)[1], timeout=self.timeout)
+        self.pointer.send(f"type:button\nname:{name}\n\n")
+
+    def close(self):
+        for s in (self.pointer, self.ws):
+            if s:
+                s.close()
+
+
+def wake(cfg):
+    mac = (cfg.get("mac") or "").replace(":", "").replace("-", "")
+    if len(mac) != 12:
+        raise TVError("no MAC address saved: run `tvctl pair` while the TV is on")
+    packet = b"\xff" * 6 + bytes.fromhex(mac) * 16
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    targets = ["255.255.255.255"]
+    ip = cfg.get("ip", "")
+    if ip.count(".") == 3:
+        targets.append(ip.rsplit(".", 1)[0] + ".255")
+        targets.append(ip)
+    for _ in range(3):
+        for t in targets:
+            for port in (9, 7):
+                try:
+                    s.sendto(packet, (t, port))
+                except OSError:
+                    pass
+        time.sleep(0.1)
+    s.close()
+
+
+def discover(wait=3.0):
+    found = {}
+    msg = (
+        "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\n"
+        "ST: urn:lge-com:service:webos-second-screen:1\r\n\r\n"
+    ).encode()
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(0.5)
+    s.sendto(msg, ("239.255.255.250", 1900))
+    end = time.time() + wait
+    while time.time() < end:
+        try:
+            _, addr = s.recvfrom(4096)
+            found[addr[0]] = True
+        except socket.timeout:
+            pass
+    s.close()
+    if not found:  # SSDP is often filtered; fall back to a port scan of the /24
+        import concurrent.futures as cf
+        route = subprocess.run(["ip", "-4", "route", "get", "1.1.1.1"], capture_output=True, text=True).stdout.split()
+        if "src" in route:
+            base = route[route.index("src") + 1].rsplit(".", 1)[0]
+
+            def probe(i):
+                ip = f"{base}.{i}"
+                try:
+                    socket.create_connection((ip, PORT), 0.5).close()
+                    return ip
+                except OSError:
+                    return None
+
+            with cf.ThreadPoolExecutor(64) as ex:
+                for ip in ex.map(probe, range(1, 255)):
+                    if ip:
+                        found[ip] = True
+    return list(found)
+
+
+# ---------------------------------------------------------------- commands
+
+def clean_apps(payload):
+    apps = []
+    for a in (payload.get("launchPoints") or [])[:200]:
+        if not isinstance(a, dict) or not a.get("id"):
+            continue
+        apps.append({"id": str(a["id"])[:120], "title": str(a.get("title") or a["id"])[:60]})
+    return apps
+
+
+def clean_inputs(payload):
+    out = []
+    for d in (payload.get("devices") or [])[:20]:
+        if isinstance(d, dict) and d.get("id"):
+            out.append({
+                "id": str(d["id"])[:40],
+                "label": str(d.get("label") or d["id"])[:40],
+                "connected": bool(d.get("connected")),
+                "appId": str(d.get("appId") or "")[:120],
+            })
+    return out
+
+
+def run_command(tv, cfg, words):
+    """Run one command on a connected TV. Returns something JSON-able or None."""
+    cmd, args = words[0].lower(), words[1:]
+    if cmd == "key":
+        for name in args:
+            name = name.upper()
+            if name not in BUTTONS:
+                raise TVError(f"unknown button {name}")
+            tv.button(name)
+        return None
+    if cmd == "volume":
+        if not args:
+            return tv.request("audio/getVolume")
+        if args[0] == "up":
+            return tv.request("audio/volumeUp")
+        if args[0] == "down":
+            return tv.request("audio/volumeDown")
+        v = max(0, min(100, int(args[0])))
+        return tv.request("audio/setVolume", {"volume": v})
+    if cmd == "mute":
+        if args and args[0] in ("on", "off"):
+            on = args[0] == "on"
+        else:
+            st = tv.request("audio/getStatus")
+            on = not st.get("mute", st.get("muteStatus", False))
+        return tv.request("audio/setMute", {"mute": on})
+    if cmd == "off":
+        return tv.request("system/turnOff")
+    if cmd == "screen":
+        uri = "turnOnScreen" if args and args[0] == "on" else "turnOffScreen"
+        return tv.request("com.webos.service.tvpower/power/" + uri, {"standbyMode": "active"})
+    if cmd == "apps":
+        return clean_apps(tv.request("com.webos.applicationManager/listLaunchPoints"))
+    if cmd == "inputs":
+        return clean_inputs(tv.request("tv/getExternalInputList"))
+    if cmd == "launch" and args:
+        return tv.request("system.launcher/launch", {"id": args[0]})
+    if cmd == "input" and args:
+        return tv.request("tv/switchInput", {"inputId": args[0]})
+    if cmd == "type":
+        return tv.request("com.webos.service.ime/insertText", {"text": " ".join(args)[:500], "replace": 0})
+    if cmd == "enter":
+        return tv.request("com.webos.service.ime/sendEnterKey")
+    if cmd == "toast":
+        return tv.request("system.notifications/createToast", {"message": " ".join(args)[:200]})
+    if cmd == "channel" and args:
+        return tv.request("tv/channelUp" if args[0] == "up" else "tv/channelDown")
+    if cmd == "status":
+        return status_of(tv)
+    raise TVError(f"unknown command {cmd}")
+
+
+def status_of(tv):
+    out = {"state": "on", "app": "", "volume": None, "muted": False, "power": ""}
+    try:
+        p = tv.request("com.webos.service.tvpower/power/getPowerState")
+        out["power"] = str(p.get("state", ""))[:40]
+    except TVError:
+        pass
+    try:
+        out["app"] = str(tv.request("com.webos.applicationManager/getForegroundAppInfo").get("appId", ""))[:120]
+    except TVError:
+        pass
+    try:
+        v = tv.request("audio/getVolume")
+        vs = v.get("volumeStatus") or v
+        out["volume"] = vs.get("volume")
+        out["muted"] = bool(vs.get("muteStatus", vs.get("muted", False)))
+    except TVError:
+        pass
+    if out["power"] and out["power"] != "Active":
+        out["state"] = "standby" if "Standby" in out["power"] else "screenoff"
+    return out
+
+
+# ---------------------------------------------------------------- serve
+
+class Server:
+    """Keeps one connection open, reads commands from stdin, prints state."""
+
+    SUBS = {
+        "volume": "audio/getVolume",
+        "app": "com.webos.applicationManager/getForegroundAppInfo",
+        "power": "com.webos.service.tvpower/power/getPowerState",
+    }
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.tv = None
+        self.state = {"type": "state", "state": "connecting", "app": "", "volume": None, "muted": False,
+                      "power": "", "apps": [], "inputs": [], "error": ""}
+        self.out_lock = threading.Lock()
+        self.pending = {}
+        self.cond = threading.Condition()
+        self.alive = True
+        self.waking_until = 0
+
+    def emit(self, **changes):
+        self.state.update(changes)
+        with self.out_lock:
+            sys.stdout.write(json.dumps(self.state) + "\n")
+            sys.stdout.flush()
+
+    def send(self, msg_type, uri, payload=None, rid=None):
+        rid = rid or self.tv.next_id("s" if msg_type == "subscribe" else "r")
+        self.tv.ws.send(json.dumps({"type": msg_type, "id": rid, "uri": "ssap://" + uri, "payload": payload or {}}))
+        return rid
+
+    def call(self, uri, payload=None, timeout=5):
+        with self.cond:
+            rid = self.send("request", uri, payload)
+            self.pending[rid] = None
+            end = time.time() + timeout
+            while self.pending.get(rid) is None:
+                left = end - time.time()
+                if left <= 0 or not self.tv:
+                    self.pending.pop(rid, None)
+                    raise TVError("timeout")
+                self.cond.wait(left)
+            msg = self.pending.pop(rid)
+        if msg.get("type") == "error":
+            raise TVError(msg.get("error") or "request failed")
+        return msg.get("payload") or {}
+
+    def on_message(self, msg):
+        rid = msg.get("id", "")
+        payload = msg.get("payload") or {}
+        with self.cond:
+            if rid in self.pending:
+                self.pending[rid] = msg
+                self.cond.notify_all()
+                return
+        if rid == "sub_volume":
+            vs = payload.get("volumeStatus") or payload
+            if "volume" in vs:
+                self.emit(volume=vs.get("volume"), muted=bool(vs.get("muteStatus", vs.get("muted", False))))
+        elif rid == "sub_app":
+            if "appId" in payload:
+                self.emit(app=str(payload.get("appId") or "")[:120])
+        elif rid == "sub_power":
+            p = str(payload.get("state", ""))[:40]
+            if p:
+                st = "on" if p == "Active" else ("standby" if "Standby" in p or p == "Suspend" else "screenoff")
+                self.emit(power=p, state=st)
+
+    def reader(self, tv):
+        try:
+            while True:
+                self.on_message(json.loads(tv.ws.recv()))
+        except (OSError, TVError, ValueError):
+            pass
+        with self.cond:
+            if self.tv is tv:
+                self.tv = None
+            self.cond.notify_all()
+        tv.close()
+
+    def connect_loop(self):
+        delay = 1.0
+        while self.alive:
+            if self.tv is None:
+                try:
+                    tv = TV(self.cfg, timeout=3).connect()
+                    tv.ws.settimeout(None)
+                    self.tv = tv
+                    threading.Thread(target=self.reader, args=(tv,), daemon=True).start()
+                    for name, uri in self.SUBS.items():
+                        self.send("subscribe", uri, rid="sub_" + name)
+                    self.emit(state="on", error="")
+                    try:
+                        self.emit(apps=clean_apps(self.call("com.webos.applicationManager/listLaunchPoints")))
+                        self.emit(inputs=clean_inputs(self.call("tv/getExternalInputList")))
+                    except TVError:
+                        pass
+                    delay = 1.0
+                except (OSError, TVError, ValueError) as e:
+                    waking = time.time() < self.waking_until
+                    self.emit(state="waking" if waking else "off", error="" if waking else str(e)[:200])
+                    time.sleep(1.0 if waking else delay)
+                    delay = min(delay * 1.6, 10.0)
+                    continue
+            with self.cond:
+                while self.tv is not None and self.alive:
+                    self.cond.wait(5)
+            if self.alive:
+                self.emit(state="off")
+
+    def handle(self, words):
+        cmd = words[0].lower()
+        if cmd == "on":
+            wake(self.cfg)
+            self.waking_until = time.time() + 25
+            self.emit(state="waking")
+            return
+        if cmd == "refresh":
+            self.emit()
+            return
+        tv = self.tv
+        if tv is None:
+            if cmd == "power":
+                self.handle(["on"])
+            return
+        if cmd == "power":
+            cmd, words = "off", ["off"]
+        if cmd == "key":
+            for name in words[1:]:
+                name = name.upper()
+                if name in BUTTONS:
+                    if tv.pointer is None:
+                        path = self.call("com.webos.service.networkinput/getPointerInputSocket").get("socketPath", "")
+                        rest = path.split("://", 1)[1]
+                        tv.pointer = WebSocket(tv.ip, path="/" + rest.split("/", 1)[1], timeout=3)
+                    try:
+                        tv.pointer.send(f"type:button\nname:{name}\n\n")
+                    except OSError:
+                        tv.pointer = None
+                        raise
+            return
+        uri_payload = translate(cmd, words[1:], self.state)
+        if uri_payload:
+            self.call(*uri_payload)
+        if cmd == "off":
+            self.emit(state="standby")
+
+    def stdin_loop(self):
+        for line in sys.stdin:
+            words = line.strip().split()
+            if not words:
+                continue
+            if words[0] == "type":  # keep the text intact
+                words = ["type", line.strip()[5:]]
+            try:
+                self.handle(words)
+            except (OSError, TVError, ValueError, IndexError) as e:
+                self.emit(error=f"{words[0]}: {e}"[:200])
+        self.alive = False
+
+    def run(self):
+        threading.Thread(target=self.connect_loop, daemon=True).start()
+        self.stdin_loop()
+        if self.tv:
+            self.tv.close()
+
+
+def translate(cmd, args, state):
+    """Map a serve command to (uri, payload)."""
+    if cmd == "volume" and args:
+        if args[0] == "up":
+            return ("audio/volumeUp", None)
+        if args[0] == "down":
+            return ("audio/volumeDown", None)
+        return ("audio/setVolume", {"volume": max(0, min(100, int(float(args[0]))))})
+    if cmd == "mute":
+        on = (args[0] == "on") if args and args[0] in ("on", "off") else not state.get("muted")
+        return ("audio/setMute", {"mute": on})
+    if cmd == "off":
+        return ("system/turnOff", None)
+    if cmd == "screen":
+        return ("com.webos.service.tvpower/power/" + ("turnOnScreen" if args and args[0] == "on" else "turnOffScreen"),
+                {"standbyMode": "active"})
+    if cmd == "launch" and args:
+        return ("system.launcher/launch", {"id": args[0][:120]})
+    if cmd == "input" and args:
+        return ("tv/switchInput", {"inputId": args[0][:40]})
+    if cmd == "type" and args:
+        return ("com.webos.service.ime/insertText", {"text": args[0][:500], "replace": 0})
+    if cmd == "enter":
+        return ("com.webos.service.ime/sendEnterKey", None)
+    if cmd == "channel" and args:
+        return ("tv/channelUp" if args[0] == "up" else "tv/channelDown", None)
+    raise TVError(f"unknown command {cmd}")
+
+
+# ---------------------------------------------------------------- main
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    cfg = load_config()
+    cmd = argv[0]
+
+    if cmd == "find":
+        for ip in discover():
+            print(ip)
+        return 0
+
+    if cmd == "pair":
+        ip = argv[1] if len(argv) > 1 else cfg.get("ip")
+        if not ip:
+            tvs = discover()
+            if not tvs:
+                print("No TV found. Is it on and on the same network?", file=sys.stderr)
+                return 1
+            ip = tvs[0]
+        if ip != cfg.get("ip"):
+            cfg = {"ip": ip}
+        cfg["ip"] = ip
+        print(f"Connecting to {ip}…")
+        tv = TV(cfg).connect(prompt=lambda: print("Accept the connection request on the TV (60 s)…"))
+        info = tv.request("com.webos.service.update/getCurrentSWInformation")
+        tv.close()
+        cfg["mac"] = mac_for(ip) or cfg.get("mac", "")
+        cfg["model"] = str(info.get("model_name", ""))[:40]
+        save_config(cfg)
+        print(f"Paired with {cfg['model'] or 'TV'} at {ip}" + (f" (MAC {cfg['mac']})" if cfg["mac"] else ""))
+        return 0
+
+    if cmd == "on":
+        wake(cfg)
+        return 0
+
+    if cmd == "serve":
+        if not cfg.get("ip"):
+            print(json.dumps({"type": "state", "state": "unpaired"}), flush=True)
+            for _ in sys.stdin:
+                pass
+            return 0
+        Server(cfg).run()
+        return 0
+
+    if cmd == "status":
+        if not cfg.get("ip") or not cfg.get("key"):
+            print(json.dumps({"state": "unpaired"}))
+            return 0
+        try:
+            tv = TV(cfg, timeout=2).connect()
+        except (OSError, TVError) as e:
+            print(json.dumps({"state": "off", "error": str(e)[:200]}))
+            return 0
+        print(json.dumps(status_of(tv)))
+        tv.close()
+        return 0
+
+    tv = TV(cfg).connect()
+    try:
+        result = run_command(tv, cfg, argv)
+    finally:
+        tv.close()
+    if result is not None and cmd in ("apps", "inputs", "volume") :
+        print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, TVError, ValueError) as e:
+        print(f"tvctl: {e}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

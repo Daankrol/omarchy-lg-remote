@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "daankrol.lgremote",
+  "name": "LG TV Remote",
+  "version": "0.1.0",
+  "author": "daankrol",
+  "license": "MIT",
+  "description": "Remote control for an LG webOS TV: power, D-pad, playback, volume, apps and inputs, driven by mouse or keyboard.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "LG TV Remote",
+    "description": "Control your LG TV from the bar.",
+    "category": "Media",
+    "aliases": ["tv", "remote", "lg", "webos", "television"],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
