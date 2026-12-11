@@ -244,7 +244,13 @@ class TV:
         return f"{prefix}{self.seq}"
 
     def connect(self, prompt=None):
-        self.ws = WebSocket(self.ip, timeout=self.timeout)
+        try:
+            self.ws = WebSocket(self.ip, timeout=self.timeout)
+        except OSError:
+            if not relocate(self.cfg):
+                raise
+            self.ip = self.cfg["ip"]
+            self.ws = WebSocket(self.ip, timeout=self.timeout)
         payload = {"forcePairing": False, "pairingType": "PROMPT", "manifest": MANIFEST}
         if self.cfg.get("key"):
             payload["client-key"] = self.cfg["key"]
@@ -349,6 +355,35 @@ def discover(wait=3.0):
                     if ip:
                         found[ip] = True
     return list(found)
+
+
+_last_relocate = 0.0
+
+
+def relocate(cfg):
+    """The TV may have a new DHCP address: find it by its saved MAC and update the config."""
+    global _last_relocate
+    mac = (cfg.get("mac") or "").lower()
+    if not mac:
+        return False
+    ip = ""
+    try:
+        out = subprocess.run(["ip", "neigh", "show"], capture_output=True, text=True, timeout=3).stdout
+        for line in out.splitlines():
+            parts = line.split()
+            if "lladdr" in parts and parts[parts.index("lladdr") + 1].lower() == mac:
+                ip = parts[0]
+                break
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if (not ip or ip == cfg.get("ip")) and time.time() - _last_relocate > 60:
+        _last_relocate = time.time()
+        ip = next((c for c in discover(wait=1.5) if mac_for(c) == mac), "")
+    if not ip or ip == cfg.get("ip"):
+        return False
+    cfg["ip"] = ip
+    save_config(cfg)
+    return True
 
 
 # ---------------------------------------------------------------- commands
