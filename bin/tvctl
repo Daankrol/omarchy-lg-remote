@@ -524,6 +524,7 @@ class Server:
         self.cond = threading.Condition()
         self.alive = True
         self.waking_until = 0
+        self.retry = threading.Event()
 
     def emit(self, **changes):
         self.state.update(changes)
@@ -532,8 +533,11 @@ class Server:
             sys.stdout.flush()
 
     def send(self, msg_type, uri, payload=None, rid=None):
-        rid = rid or self.tv.next_id("s" if msg_type == "subscribe" else "r")
-        self.tv.ws.send(json.dumps({"type": msg_type, "id": rid, "uri": "ssap://" + uri, "payload": payload or {}}))
+        tv = self.tv
+        if tv is None:
+            raise TVError("not connected")
+        rid = rid or tv.next_id("s" if msg_type == "subscribe" else "r")
+        tv.ws.send(json.dumps({"type": msg_type, "id": rid, "uri": "ssap://" + uri, "payload": payload or {}}))
         return rid
 
     def call(self, uri, payload=None, timeout=5):
@@ -586,6 +590,27 @@ class Server:
             self.cond.notify_all()
         tv.close()
 
+    def drop(self, tv):
+        with self.cond:
+            if self.tv is tv:
+                self.tv = None
+            self.cond.notify_all()
+        try:
+            tv.ws.sock.shutdown(socket.SHUT_RDWR)  # unblocks the reader
+        except OSError:
+            pass
+
+    def check(self, timeout=3):
+        """A TV that powers down may never close the socket: ask it something, drop it if silent."""
+        tv = self.tv
+        if tv is None:
+            return
+        try:
+            self.call(self.SUBS["power"], timeout=timeout)
+        except (OSError, TVError) as e:
+            if isinstance(e, OSError) or str(e) == "timeout":
+                self.drop(tv)
+
     def connect_loop(self):
         delay = 1.0
         while self.alive:
@@ -607,14 +632,16 @@ class Server:
                 except (OSError, TVError, ValueError) as e:
                     waking = time.time() < self.waking_until
                     self.emit(state="waking" if waking else "off", error="" if waking else str(e)[:200])
-                    time.sleep(1.0 if waking else delay)
-                    delay = min(delay * 1.6, 10.0)
+                    woken = self.retry.wait(1.0 if waking else delay)
+                    self.retry.clear()
+                    delay = 1.0 if woken else min(delay * 1.6, 10.0)
                     continue
-            with self.cond:
-                while self.tv is not None and self.alive:
+            while self.tv is not None and self.alive:
+                with self.cond:
                     self.cond.wait(5)
+                self.check()
             if self.alive:
-                self.emit(state="off")
+                self.emit(state="waking" if time.time() < self.waking_until else "off")
 
     def handle(self, words):
         cmd = words[0].lower()
@@ -622,6 +649,8 @@ class Server:
             wake(self.cfg)
             self.waking_until = time.time() + 25
             self.emit(state="waking")
+            self.check(timeout=2)
+            self.retry.set()
             return
         if cmd == "refresh":
             self.emit()
