@@ -357,6 +357,20 @@ def discover(wait=3.0):
     return list(found)
 
 
+def steps_only(volume_status):
+    """Sound over HDMI ARC/optical: the TV only passes volume up/down on, so a set level is lost."""
+    return str((volume_status or {}).get("soundOutput", "")).startswith("external")
+
+
+def step_volume(request, current, target, pause=0.25):
+    """Reach target with up/down steps; request(uri) sends one."""
+    diff = max(-50, min(50, target - current))
+    for i in range(abs(diff)):
+        if i:
+            time.sleep(pause)
+        request("audio/volumeUp" if diff > 0 else "audio/volumeDown")
+
+
 _last_relocate = 0.0
 
 
@@ -428,6 +442,10 @@ def run_command(tv, cfg, words):
         if args[0] == "down":
             return tv.request("audio/volumeDown")
         v = max(0, min(100, int(args[0])))
+        vs = tv.request("audio/getVolume").get("volumeStatus") or {}
+        if steps_only(vs) and isinstance(vs.get("volume"), int):
+            step_volume(tv.request, vs["volume"], v)
+            return tv.request("audio/getVolume")
         return tv.request("audio/setVolume", {"volume": v})
     if cmd == "mute":
         if args and args[0] in ("on", "off"):
@@ -500,7 +518,7 @@ class Server:
         self.cfg = cfg
         self.tv = None
         self.state = {"type": "state", "state": "connecting", "app": "", "volume": None, "muted": False,
-                      "power": "", "apps": [], "inputs": [], "error": ""}
+                      "sound_output": "", "power": "", "apps": [], "inputs": [], "error": ""}
         self.out_lock = threading.Lock()
         self.pending = {}
         self.cond = threading.Condition()
@@ -545,7 +563,8 @@ class Server:
         if rid == "sub_volume":
             vs = payload.get("volumeStatus") or payload
             if "volume" in vs:
-                self.emit(volume=vs.get("volume"), muted=bool(vs.get("muteStatus", vs.get("muted", False))))
+                self.emit(volume=vs.get("volume"), muted=bool(vs.get("muteStatus", vs.get("muted", False))),
+                          sound_output=str(vs.get("soundOutput", self.state["sound_output"]))[:40])
         elif rid == "sub_app":
             if "appId" in payload:
                 self.emit(app=str(payload.get("appId") or "")[:120])
@@ -627,6 +646,11 @@ class Server:
                     except OSError:
                         tv.pointer = None
                         raise
+            return
+        if (cmd == "volume" and len(words) > 1 and words[1] not in ("up", "down")
+                and steps_only({"soundOutput": self.state["sound_output"]})
+                and isinstance(self.state["volume"], int)):
+            step_volume(self.call, self.state["volume"], max(0, min(100, int(float(words[1])))))
             return
         uri_payload = translate(cmd, words[1:], self.state)
         if uri_payload:
