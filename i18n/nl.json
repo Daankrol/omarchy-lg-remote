@@ -29,5 +29,7 @@
   "pair.prompt": "Accepteer het verzoek op het tv-scherm.",
   "pair.paired": "Gekoppeld.",
   "pair.notfound": "Geen tv gevonden. Staat hij aan en op hetzelfde netwerk?",
-  "pair.failed": "Koppelen mislukt. Probeer opnieuw en accepteer de melding op de tv."
+  "pair.failed": "Koppelen mislukt. Probeer opnieuw en accepteer de melding op de tv.",
+  "action.volumeDown": "Zachter",
+  "action.volumeUp": "Harder"
 }

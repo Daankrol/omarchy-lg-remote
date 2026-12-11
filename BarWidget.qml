@@ -346,13 +346,25 @@ Panel {
               tooltipText: strings.t("action.mute")
               onClicked: root.send("mute")
             }
+            Button {
+              id: volumeDownButton
+              anchors.left: muteButton.right
+              anchors.leftMargin: Style.space(4)
+              anchors.verticalCenter: parent.verticalCenter
+              foreground: panel.dim
+              iconText: "\u{F0374}"
+              iconSize: Style.font.icon * 0.8
+              tooltipText: strings.t("action.volumeDown")
+              enabled: root.tv.volume > 0
+              onClicked: root.send("volume down")
+            }
             PanelSlider {
               id: volumeSlider
               bar: root.bar
-              anchors.left: muteButton.right
-              anchors.right: volumeText.left
-              anchors.leftMargin: Style.space(8)
-              anchors.rightMargin: Style.space(8)
+              anchors.left: volumeDownButton.right
+              anchors.right: volumeUpButton.left
+              anchors.leftMargin: Style.space(4)
+              anchors.rightMargin: Style.space(4)
               anchors.verticalCenter: parent.verticalCenter
               minimum: 0
               maximum: 100
@@ -361,6 +373,18 @@ Panel {
               enabled: root.tv.volume >= 0
               value: Math.max(0, root.tv.volume)
               onReleased: function(v) { root.setVolume(v) }
+            }
+            Button {
+              id: volumeUpButton
+              anchors.right: volumeText.left
+              anchors.rightMargin: Style.space(4)
+              anchors.verticalCenter: parent.verticalCenter
+              foreground: panel.dim
+              iconText: "\u{F0415}"
+              iconSize: Style.font.icon * 0.8
+              tooltipText: strings.t("action.volumeUp")
+              enabled: root.tv.volume >= 0 && root.tv.volume < 100
+              onClicked: root.send("volume up")
             }
             Text {
               id: volumeText

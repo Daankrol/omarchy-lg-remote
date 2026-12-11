@@ -29,5 +29,7 @@
   "pair.prompt": "Accept the request on the TV screen.",
   "pair.paired": "Paired.",
   "pair.notfound": "No TV found. Is it on, and on the same network?",
-  "pair.failed": "Pairing failed. Try again, and accept the prompt on the TV."
+  "pair.failed": "Pairing failed. Try again, and accept the prompt on the TV.",
+  "action.volumeDown": "Volume down",
+  "action.volumeUp": "Volume up"
 }

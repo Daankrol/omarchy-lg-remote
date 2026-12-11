@@ -4,7 +4,7 @@
 
 A bar widget that remote-controls an LG webOS TV (built for an OLED C4) over the TV's local network API. No cloud, no extra packages: `bin/tvctl` is plain Python.
 
-- **Panel:** power, D-pad with OK / back / home / settings / info, playback, a volume slider with mute, your launcher apps (in the TV's home order) and HDMI inputs, plus a box that types into the TV's on-screen keyboard.
+- **Panel:** power, D-pad with OK / back / home / settings / info, playback, volume with mute, one-step − / + buttons and a slider (with a soundbar on HDMI ARC the slider steps there one click at a time), your launcher apps (in the TV's home order) and HDMI inputs, plus a box that types into the TV's on-screen keyboard.
 - **Keyboard** while the panel is open: arrows, Enter = OK, Backspace = back, H home, S settings, I info, + / − volume, M mute, P play, K pause, , / . rewind / forward, 0–9 digits, T to type, O to turn on, Esc to close.
 - **Turning on** uses Wake-on-LAN, so enable *Settings › General › Devices › Turn on via Wi-Fi* (or "Mobile TV On") on the TV.
 - Connects only while the panel is open (and for a minute after). Nothing runs or polls otherwise.
